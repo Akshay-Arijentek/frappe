@@ -40,20 +40,29 @@ def save_layout(user: str, layout: str, new_icons: str | None = None):
 	if layout:
 		desktop_layout.layout = json.dumps(layout)
 		desktop_layout.save()
+
 	if new_icons:
 		new_icons = json.loads(new_icons)
 		for icon in new_icons:
 			workspace = icon.get("workspace")
 			if workspace:
-				new_workspace = frappe.new_doc("Workspace")
+				ws_name = workspace.get("name") or workspace.get("label")
+				if frappe.db.exists("Workspace", ws_name):
+					new_workspace = frappe.get_doc("Workspace", ws_name)
+				else:
+					new_workspace = frappe.new_doc("Workspace")
+				
 				new_workspace.update(workspace)
 				new_workspace.title = new_workspace.label
 				new_workspace.save()
 				return add_workspace_to_desktop(new_workspace.name)
-			desktop_icon = frappe.new_doc("Desktop Icon")
-			desktop_icon.update(icon)
-			desktop_icon.owner = frappe.session.user
-			desktop_icon.save()
+			
+			icon_label = icon.get("label")
+			if icon_label and not frappe.db.exists("Desktop Icon", {"label": icon_label}):
+				desktop_icon = frappe.new_doc("Desktop Icon")
+				desktop_icon.update(icon)
+				desktop_icon.owner = frappe.session.user
+				desktop_icon.save()
 
 	return {"layout": layout}
 

@@ -146,6 +146,45 @@ function toggle_icons(icons) {
 	});
 }
 
+function close_desktop_context_menus() {
+	Object.values(frappe.menu_map || {}).forEach((menu) => menu.hide && menu.hide());
+	frappe.visible_menus = [];
+	$(".context-menu").remove();
+}
+
+function get_active_desktop_icons() {
+	if (frappe.pages["desktop"]?.desktop_page?.edit_mode) {
+		return frappe.new_desktop_icons || [];
+	}
+
+	return frappe.desktop_icons || [];
+}
+
+function get_available_folders(exclude_label = null) {
+	return get_active_desktop_icons()
+		.filter((icon) => {
+			return icon.icon_type === "Folder" && icon.label && icon.label !== exclude_label;
+		})
+		.map((icon) => icon.label)
+		.sort((a, b) => a.localeCompare(b));
+}
+
+function get_unique_folder_label(initial_label) {
+	const base_label = (initial_label || "Folder").trim() || "Folder";
+	const existing_labels = new Set(get_active_desktop_icons().map((icon) => icon.label));
+
+	if (!existing_labels.has(base_label)) {
+		return base_label;
+	}
+
+	let counter = 2;
+	while (existing_labels.has(`${base_label} ${counter}`)) {
+		counter++;
+	}
+
+	return `${base_label} ${counter}`;
+}
+
 frappe.desktop_utils.get_folder_icons = function (folder_name) {
 	let icons_in_folder = [];
 	let icons = frappe.desktop_icons;
@@ -162,9 +201,13 @@ frappe.desktop_utils.get_folder_icons = function (folder_name) {
 
 function add_icons_to_folder(folder_name, items) {
 	let folder = get_desktop_icon_by_label(folder_name);
+	if (!folder) return;
+
 	items.forEach((item) => {
 		let icon = get_desktop_icon_by_label(item);
-		icon.parent_icon = folder.label;
+		if (icon && icon.label !== folder.label) {
+			icon.parent_icon = folder.label;
+		}
 	});
 	frappe.pages["desktop"].desktop_page.update();
 }
@@ -220,10 +263,58 @@ class DesktopPage {
 		if (!this.data && saved_layout) {
 			this.save_layout(saved_layout);
 		} else if (Object.keys(this.data).length != 0) {
-			frappe.desktop_icons = this.data;
+			// Merge fresh boot data into saved layout to keep colors, logos, etc. in sync
+			frappe.desktop_icons = this.merge_layout_with_boot(this.data, frappe.boot.desktop_icons);
 		} else {
 			frappe.desktop_icons = frappe.boot.desktop_icons;
 		}
+	}
+	merge_layout_with_boot(layout_icons, boot_icons) {
+		// Build a lookup of fresh boot icons by label
+		const boot_map = {};
+		(boot_icons || []).forEach((icon) => {
+			boot_map[icon.label] = icon;
+		});
+
+		// Fields that should always reflect the latest Desktop Icon record
+		const sync_fields = [
+			"bg_color",
+			"logo_url",
+			"icon_image",
+			"link",
+			"link_type",
+			"icon_type",
+			"app",
+			"standard",
+			"restrict_removal",
+		];
+
+		// Update existing layout entries with fresh data, remove ghosts
+		const merged = [];
+		const seen_labels = new Set();
+		(layout_icons || []).forEach((layout_icon) => {
+			const boot_icon = boot_map[layout_icon.label];
+			if (boot_icon) {
+				// Icon still exists in Desktop Icon records — sync mutable fields
+				sync_fields.forEach((field) => {
+					if (boot_icon[field] !== undefined) {
+						layout_icon[field] = boot_icon[field];
+					}
+				});
+				merged.push(layout_icon);
+				seen_labels.add(layout_icon.label);
+			}
+			// else: ghost icon — not in Desktop Icon list, skip it
+		});
+
+		// Add any new boot icons not present in the saved layout
+		(boot_icons || []).forEach((boot_icon) => {
+			if (!seen_labels.has(boot_icon.label)) {
+				merged.push(boot_icon);
+			}
+		});
+
+		return merged;
 	}
 	save_layout(layout, new_icons) {
 		const me = this;
@@ -243,6 +334,9 @@ class DesktopPage {
 		});
 	}
 	make() {
+		close_desktop_context_menus();
+		frappe.desktop_grids = [];
+		frappe.desktop_icons_objects = [];
 		this.page.page_head.hide();
 		$(this.page.body).empty();
 		this.awesomebar_setup = false;
@@ -321,6 +415,7 @@ class DesktopPage {
 	}
 	stop_editing_layout(action) {
 		this.edit_mode = false;
+		close_desktop_context_menus();
 		$(".desktop-icon").not(".folder-icon .desktop-icon").removeClass("desktop-edit-mode");
 		$(".desktop-wrapper").removeAttr("data-mode");
 		$(".add-new-icon").remove();
@@ -531,11 +626,14 @@ class DesktopPage {
 		});
 	}
 	handle_route_change() {
+		if (this.route_change_handler_attached) return;
+		this.route_change_handler_attached = true;
 		const me = this;
 		frappe.router.on("change", function () {
 			if (frappe.get_route()[0] == "desktop" || frappe.get_route()[0] == "") {
 				me.setup_navbar();
 			} else {
+				close_desktop_context_menus();
 				$(".navbar").show();
 				frappe.desktop_utils.close_desktop_modal();
 				// stop edit mode if route changes and cleanup
@@ -569,12 +667,14 @@ class DesktopIconGrid {
 		this.make();
 		frappe.desktop_grids.push(this);
 	}
-	add_folder() {
-		DesktopIconGrid.folder_count++;
+	add_folder(label) {
 		let icon = frappe.model.get_new_doc("Desktop Icon");
 		icon.icon_type = "Folder";
-		icon.label = `Untitled ${DesktopIconGrid.folder_count}`;
+		icon.label = get_unique_folder_label(label || `Folder ${DesktopIconGrid.folder_count + 1}`);
 		icon.idx = 100000;
+		icon.hidden = 0;
+		icon.standard = 0;
+		DesktopIconGrid.folder_count++;
 		frappe.new_desktop_icons.push(icon);
 		frappe.new_icons.push(icon);
 		return icon;
@@ -953,6 +1053,7 @@ class DesktopIcon {
 		const me = frappe.pages["desktop"].desktop_page;
 		let icon_data = this.icon_data;
 		const icon = this;
+		const available_folders = get_available_folders(icon_data.label);
 		frappe.ui.create_menu({
 			parent: this.icon,
 			right_click: true,
@@ -993,17 +1094,33 @@ class DesktopIcon {
 					label: "Create Folder",
 					icon: "folder",
 					onClick: function () {
-						let folder = me.icon_grid.add_folder();
-						add_icons_to_folder(folder.label, [icon_data.label]);
+						close_desktop_context_menus();
+						frappe.prompt(
+							[
+								{
+									fieldname: "folder_name",
+									fieldtype: "Data",
+									label: "Folder Name",
+									reqd: 1,
+									default: `${icon_data.label} Folder`,
+								},
+							],
+							(values) => {
+								let folder = me.icon_grid.add_folder(values.folder_name);
+								add_icons_to_folder(folder.label, [icon_data.label]);
+							},
+							"Create Folder",
+							"Create"
+						);
 					},
 				},
 				{
 					label: "Add To Folder",
 					icon: "folder-open",
 					condition: function () {
-						return me.folders.length > 0;
+						return available_folders.length > 0;
 					},
-					items: me.folders.map((name) => {
+					items: available_folders.map((name) => {
 						return {
 							label: name,
 							onClick: function () {

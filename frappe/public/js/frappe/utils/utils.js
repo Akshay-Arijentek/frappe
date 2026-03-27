@@ -1388,6 +1388,13 @@ Object.assign(frappe.utils, {
 	desktop_pallete: {
 		blue: "#0289F7",
 		gray: "#7B808A",
+		red: "#E53E3E",
+		green: "#38A169",
+		orange: "#DD6B20",
+		purple: "#805AD5",
+		pink: "#D53F8C",
+		teal: "#319795",
+		yellow: "#D69E2E",
 	},
 	icon(
 		icon_name,
@@ -1450,7 +1457,7 @@ Object.assign(frappe.utils, {
 
 		if (
 			frappe.boot.desktop_icon_urls[app_name] &&
-			frappe.boot.desktop_icon_urls[app_name][variant].includes(icon_url)
+			frappe.boot.desktop_icon_urls[app_name][variant]?.includes(icon_url)
 		) {
 			return `/${icon_url}`;
 		}

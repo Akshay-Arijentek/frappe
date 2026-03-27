@@ -43,7 +43,12 @@ class DesktopIcon(Document):
 
 	def validate(self):
 		if not self.label:
-			self.label = self.module_name
+			self.label = self.link_to or self.app or self.link
+
+		if self.icon_type == "App" and self.link_type == "External" and not self.app:
+			# Custom external shortcuts are not installed apps and should behave
+			# like normal links so permission checks and Desk rendering work.
+			self.icon_type = "Link"
 
 	def on_trash(self):
 		clear_desktop_icons_cache()
@@ -100,7 +105,13 @@ class DesktopIcon(Document):
 		if self.icon_type == "Folder":
 			return True
 		elif self.icon_type == "App":
+			if self.link_type == "External" and not self.app:
+				return True
 			return self.check_app_permission()
+		elif self.link_type == "External":
+			# External link icons (POS, Employee Portal, custom shortcuts)
+			# are always permitted after role checks pass
+			return True
 		else:
 			try:
 				items = bootinfo.workspace_sidebar_item[self.label.lower()]["items"]
@@ -254,15 +265,14 @@ def create_desktop_icons_from_workspace():
 					icon.parent_icon = app_icon
 
 				# Portal App With Desk Workspace
-				if frappe.db.get_value("Desktop Icon", app_icon, "link") and not frappe.db.get_value(
-					"Desktop Icon", app_icon, "link"
-				).startswith("/app"):
+				app_icon_link = frappe.db.get_value("Desktop Icon", app_icon, "link") if app_icon else None
+				if app_icon_link and not app_icon_link.startswith("/app"):
 					icon.hidden = 1
 					icon.parent_icon = None
 
 				# If Desk App has one workspace with the same name
 				if icon.label == app_title and (
-					app_icon and frappe.db.get_value("Desktop Icon", app_icon, "link").startswith("/app")
+					app_icon_link and app_icon_link.startswith("/app")
 				):
 					icon.hidden = 1
 					icon.parent_icon = None
@@ -295,6 +305,13 @@ def create_desktop_icons_from_installed_apps():
 				if not frappe.db.exists("Desktop Icon", [{"label": icon.label, "icon_type": icon.icon_type}]):
 					icon.save()
 				index += 1
+		elif len(app_details) != 0:
+			# Update logo_url on existing app icons if the hook value has changed
+			existing = frappe.get_doc("Desktop Icon", [{"icon_type": "App"}, {"app": a}])
+			hook_logo = app_details[0].get("logo")
+			if hook_logo and existing.logo_url != hook_logo:
+				existing.logo_url = hook_logo
+				existing.save()
 
 
 def create_desktop_icons():
@@ -324,20 +341,28 @@ def create_user_icons(user, data):
 
 @frappe.whitelist()
 def add_workspace_to_desktop(workspace: str):
-	sidebar = frappe.new_doc("Workspace Sidebar")
-	sidebar_item = frappe.new_doc("Workspace Sidebar Item")
-	sidebar_item.label = workspace
-	sidebar_item.type = "Link"
-	sidebar_item.link_to = workspace
-	sidebar_item.link_type = "Workspace"
-	sidebar.title = workspace
-	sidebar.append("items", sidebar_item)
-	sidebar.save()
+	if frappe.db.exists("Workspace Sidebar", workspace):
+		sidebar = frappe.get_doc("Workspace Sidebar", workspace)
+	else:
+		sidebar = frappe.new_doc("Workspace Sidebar")
+		sidebar.title = workspace
 
-	new_icon = frappe.new_doc("Desktop Icon")
-	new_icon.label = workspace
-	new_icon.icon_type = "Link"
-	new_icon.link_to = workspace
-	new_icon.link_type = "Workspace Sidebar"
-	new_icon.insert()
-	return {"icon": new_icon.as_dict()}
+	if not any(item.link_to == workspace for item in sidebar.get("items", [])):
+		sidebar_item = frappe.new_doc("Workspace Sidebar Item")
+		sidebar_item.label = workspace
+		sidebar_item.type = "Link"
+		sidebar_item.link_to = workspace
+		sidebar_item.link_type = "Workspace"
+		sidebar.append("items", sidebar_item)
+		sidebar.save()
+
+	if not frappe.db.exists("Desktop Icon", workspace):
+		new_icon = frappe.new_doc("Desktop Icon")
+		new_icon.label = workspace
+		new_icon.icon_type = "Link"
+		new_icon.link_to = workspace
+		new_icon.link_type = "Workspace Sidebar"
+		new_icon.insert()
+		return {"icon": new_icon.as_dict()}
+		
+	return {"icon": frappe.get_doc("Desktop Icon", workspace).as_dict()}
